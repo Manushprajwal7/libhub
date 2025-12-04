@@ -33,7 +33,6 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
   const [isSpeechSupported, setIsSpeechSupported] = useState<boolean | null>(
     null
   );
-  const [attemptFallback, setAttemptFallback] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
   const speechSynthesisRef = useRef<any>(null);
@@ -60,153 +59,193 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     }
   }, []);
 
-  // Initialize speech recognition once on mount
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const SpeechRecognition =
-        (window as any).SpeechRecognition ||
-        (window as any).webkitSpeechRecognition;
+  // Initialize speech recognition - create fresh instance each time we need it
+  const initializeRecognition = useCallback(() => {
+    if (typeof window === "undefined") return null;
 
-      if (SpeechRecognition) {
-        try {
-          const recognition = new SpeechRecognition();
-          recognition.continuous = false;
-          recognition.interimResults = false;
-          recognition.lang = "en-US";
-          recognition.maxAlternatives = 1;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition ||
+      (window as any).webkitSpeechRecognition;
 
-          recognition.onstart = () => {
-            console.log("Speech recognition started");
-            setIsListening(true);
-            setSpeechError(null);
-          };
-
-          recognition.onresult = async (event: any) => {
-            try {
-              const transcript = event.results[0][0].transcript.trim();
-              console.log("Speech recognized:", transcript);
-              setIsListening(false);
-              setSpeechError(null);
-              setAttemptFallback(false);
-
-              if (transcript) {
-                // Set the input field for display
-                setInput(transcript);
-
-                // Automatically send the voice input to LLM using ref
-                if (sendMessageRef.current) {
-                  await sendMessageRef.current(transcript);
-                }
-
-                // Clear input after sending
-                setInput("");
-              }
-            } catch (error) {
-              console.error("Error processing speech result:", error);
-              setIsListening(false);
-            }
-          };
-
-          recognition.onerror = (event: any) => {
-            console.error("Speech recognition error:", event.error, event);
-            setIsListening(false);
-
-            // Handle specific error types
-            let errorMessage = "";
-            switch (event.error) {
-              case "network":
-                errorMessage =
-                  "Network error. Please check your internet connection. You can type your message instead.";
-                break;
-              case "not-allowed":
-              case "permission-denied":
-                errorMessage =
-                  "Microphone access denied. Please allow microphone access in your browser settings and try again.";
-                break;
-              case "service-not-allowed":
-                errorMessage =
-                  "Speech service not allowed. Please check your browser settings.";
-                break;
-              case "bad-grammar":
-                errorMessage = "Speech recognition grammar error.";
-                break;
-              case "language-not-supported":
-                errorMessage = "Selected language is not supported.";
-                break;
-              case "no-speech":
-                errorMessage =
-                  "No speech detected. Please try speaking more clearly and make sure your microphone is working.";
-                break;
-              case "audio-capture":
-                errorMessage =
-                  "Microphone not found or not accessible. Please check your microphone settings.";
-                break;
-              case "aborted":
-                // Don't show error for user aborted sessions
-                setIsListening(false);
-                return;
-              default:
-                errorMessage = `Speech recognition error: ${event.error}. Please try again or type your message.`;
-                console.error("Unknown speech recognition error:", event);
-            }
-
-            if (errorMessage) {
-              setSpeechError(errorMessage);
-              // Clear error after 8 seconds
-              setTimeout(() => {
-                setSpeechError(null);
-              }, 8000);
-            }
-          };
-
-          recognition.onend = () => {
-            console.log("Speech recognition ended");
-            setIsListening(false);
-            setAttemptFallback(false);
-          };
-
-          recognitionRef.current = recognition;
-        } catch (error) {
-          console.error("Error initializing speech recognition:", error);
-          setIsSpeechSupported(false);
-          setSpeechError(
-            "Failed to initialize speech recognition. Please check your browser settings."
-          );
-
-          // Clear error after 5 seconds
-          setTimeout(() => {
-            setSpeechError(null);
-          }, 5000);
-        }
-      } else {
-        setIsSpeechSupported(false);
-      }
+    if (!SpeechRecognition) {
+      return null;
     }
 
-    return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-          recognitionRef.current.abort();
-        } catch (error) {
-          console.warn("Error stopping recognition:", error);
-        }
-        recognitionRef.current = null;
-      }
-    };
-  }, []); // Only run once on mount
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = true; // Enable interim results for better UX
+      recognition.lang = "en-US";
+      recognition.maxAlternatives = 1;
 
-  // Handle speech synthesis
+      recognition.onstart = () => {
+        console.log("Speech recognition started");
+        setIsListening(true);
+        setSpeechError(null);
+      };
+
+      recognition.onresult = async (event: any) => {
+        try {
+          let finalTranscript = "";
+          let interimTranscript = "";
+
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalTranscript += transcript + " ";
+            } else {
+              interimTranscript += transcript;
+            }
+          }
+
+          // Update input with interim results for real-time feedback
+          if (interimTranscript) {
+            setInput(finalTranscript + interimTranscript);
+          }
+
+          // If we have final results, process them
+          if (finalTranscript.trim()) {
+            const transcript = finalTranscript.trim();
+            console.log("Speech recognized:", transcript);
+            setIsListening(false);
+            setSpeechError(null);
+
+            // Set the final transcript
+            setInput(transcript);
+
+            // Automatically send the voice input to LLM using ref
+            if (sendMessageRef.current) {
+              await sendMessageRef.current(transcript);
+            }
+
+            // Clear input after sending
+            setInput("");
+          }
+        } catch (error) {
+          console.error("Error processing speech result:", error);
+          setIsListening(false);
+        }
+      };
+
+      recognition.onerror = (event: any) => {
+        console.error("Speech recognition error:", event.error, event);
+        setIsListening(false);
+
+        // Handle specific error types
+        let errorMessage = "";
+        switch (event.error) {
+          case "network":
+            errorMessage =
+              "Network error. Please check your internet connection. You can type your message instead.";
+            break;
+          case "not-allowed":
+          case "permission-denied":
+            errorMessage =
+              "Microphone access denied. Please allow microphone access in your browser settings and try again.";
+            break;
+          case "service-not-allowed":
+            errorMessage =
+              "Speech service not allowed. Please check your browser settings.";
+            break;
+          case "bad-grammar":
+            errorMessage = "Speech recognition grammar error.";
+            break;
+          case "language-not-supported":
+            errorMessage = "Selected language is not supported.";
+            break;
+          case "no-speech":
+            errorMessage =
+              "No speech detected. Please try speaking more clearly and make sure your microphone is working.";
+            break;
+          case "audio-capture":
+            errorMessage =
+              "Microphone not found or not accessible. Please check your microphone settings.";
+            break;
+          case "aborted":
+            // Don't show error for user aborted sessions
+            setIsListening(false);
+            return;
+          default:
+            errorMessage = `Speech recognition error: ${event.error}. Please try again or type your message.`;
+            console.error("Unknown speech recognition error:", event);
+        }
+
+        if (errorMessage) {
+          setSpeechError(errorMessage);
+          // Clear error after 8 seconds
+          setTimeout(() => {
+            setSpeechError(null);
+          }, 8000);
+        }
+      };
+
+      recognition.onend = () => {
+        console.log("Speech recognition ended");
+        setIsListening(false);
+      };
+
+      return recognition;
+    } catch (error) {
+      console.error("Error creating speech recognition:", error);
+      setIsSpeechSupported(false);
+      return null;
+    }
+  }, []);
+
+  // Handle speech synthesis with female voice
   const speakMessage = useCallback((text: string) => {
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         // Cancel any ongoing speech
         window.speechSynthesis.cancel();
 
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 1;
-        utterance.pitch = 1;
-        utterance.volume = 1;
+        // Clean text - remove asterisks and markdown (text should already be cleaned, but double-check)
+        let cleanedText = text
+          .replace(/\*/g, "")
+          .replace(/\*\*/g, "")
+          .replace(/\[(.*?)\]\(.*?\)/g, "$1")
+          .replace(/`(.*?)`/g, "$1")
+          .trim();
+
+        const utterance = new SpeechSynthesisUtterance(cleanedText);
+
+        // Configure for sweet female voice
+        utterance.volume = 1.0;
+
+        // Try to find and use a female voice
+        const voices = window.speechSynthesis.getVoices();
+        const femaleVoice = voices.find(
+          (voice) =>
+            voice.name.toLowerCase().includes("female") ||
+            voice.name.toLowerCase().includes("samantha") ||
+            voice.name.toLowerCase().includes("karen") ||
+            voice.name.toLowerCase().includes("susan") ||
+            voice.name.toLowerCase().includes("zira") ||
+            voice.name.toLowerCase().includes("kate") ||
+            voice.name.toLowerCase().includes("victoria") ||
+            voice.name.toLowerCase().includes("heather")
+        );
+
+        if (femaleVoice) {
+          utterance.voice = femaleVoice;
+          utterance.rate = 0.95; // Slightly slower for sweet, clear speech
+          utterance.pitch = 1.15; // Sweet, pleasant pitch
+        } else {
+          // Fallback: use any English US voice and adjust for feminine sound
+          const englishVoice = voices.find(
+            (voice) =>
+              voice.lang.startsWith("en-US") || voice.lang.startsWith("en-GB")
+          );
+          if (englishVoice) {
+            utterance.voice = englishVoice;
+            utterance.rate = 0.95; // Slightly slower for sweetness
+            utterance.pitch = 1.25; // Higher pitch to sound more feminine and sweet
+          } else {
+            // Default settings for sweet female voice
+            utterance.rate = 0.95;
+            utterance.pitch = 1.2;
+          }
+        }
 
         utterance.onstart = () => {
           setIsSpeaking(true);
@@ -262,10 +301,10 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
     }
 
     if (isListening) {
+      // Stop listening
       try {
         if (recognitionRef.current) {
           recognitionRef.current.stop();
-          recognitionRef.current.abort();
         }
         setIsListening(false);
       } catch (error) {
@@ -273,35 +312,9 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
         setIsListening(false);
       }
     } else {
-      // Check if recognition instance exists
-      if (!recognitionRef.current) {
-        setSpeechError(
-          "Speech recognition is not initialized. Please refresh the page."
-        );
-
-        // Clear error after 5 seconds
-        setTimeout(() => {
-          setSpeechError(null);
-        }, 5000);
-        return;
-      }
-
+      // Start listening
       try {
-        // Request microphone permission first
-        try {
-          await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (permissionError) {
-          console.error("Microphone permission error:", permissionError);
-          setSpeechError(
-            "Microphone access is required. Please allow microphone access in your browser settings and try again."
-          );
-          setTimeout(() => {
-            setSpeechError(null);
-          }, 8000);
-          return;
-        }
-
-        // Check for network connectivity before starting
+        // Check for network connectivity
         if (navigator.onLine === false) {
           setSpeechError(
             "You appear to be offline. Please check your internet connection."
@@ -314,13 +327,86 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
           return;
         }
 
+        // Request microphone permission first
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          // Stop the stream immediately - we just needed permission
+          stream.getTracks().forEach((track) => track.stop());
+        } catch (permissionError: any) {
+          console.error("Microphone permission error:", permissionError);
+          setSpeechError(
+            "Microphone access is required. Please allow microphone access in your browser settings and try again."
+          );
+          setTimeout(() => {
+            setSpeechError(null);
+          }, 8000);
+          return;
+        }
+
         // Clear any previous errors
         setSpeechError(null);
-        setAttemptFallback(false);
+
+        // Create a fresh recognition instance (some browsers need this)
+        const recognition = initializeRecognition();
+
+        if (!recognition) {
+          setSpeechError(
+            "Failed to initialize speech recognition. Please refresh the page."
+          );
+          setTimeout(() => {
+            setSpeechError(null);
+          }, 5000);
+          return;
+        }
+
+        // Store the instance
+        recognitionRef.current = recognition;
 
         // Start recognition
-        recognitionRef.current.start();
-        console.log("Starting speech recognition...");
+        try {
+          recognition.start();
+          console.log("Starting speech recognition...");
+        } catch (startError: any) {
+          // If recognition is already running, stop it first
+          if (
+            startError.name === "InvalidStateError" ||
+            startError.message?.includes("already started")
+          ) {
+            try {
+              recognition.stop();
+              // Wait a bit then try again
+              setTimeout(() => {
+                try {
+                  recognition.start();
+                } catch (retryError) {
+                  console.error("Retry failed:", retryError);
+                  setSpeechError(
+                    "Failed to start voice recognition. Please try again."
+                  );
+                  setTimeout(() => {
+                    setSpeechError(null);
+                  }, 5000);
+                }
+              }, 100);
+            } catch (stopError) {
+              console.error("Error stopping before restart:", stopError);
+              setSpeechError(
+                "Failed to start voice recognition. Please refresh the page."
+              );
+              setTimeout(() => {
+                setSpeechError(null);
+              }, 5000);
+            }
+          } else {
+            throw startError;
+          }
+        }
       } catch (error: any) {
         console.error("Error starting speech recognition:", error);
 
@@ -332,6 +418,7 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
         }
 
         setSpeechError(errorMsg);
+        setIsListening(false);
 
         // Clear error after 8 seconds
         setTimeout(() => {
@@ -352,6 +439,16 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
       }
     }
   };
+
+  // Helper function to clean text (remove asterisks and markdown)
+  const cleanText = useCallback((text: string): string => {
+    return text
+      .replace(/\*/g, "") // Remove single asterisks
+      .replace(/\*\*/g, "") // Remove double asterisks
+      .replace(/\[(.*?)\]\(.*?\)/g, "$1") // Remove markdown links but keep text
+      .replace(/`(.*?)`/g, "$1") // Remove code blocks
+      .trim();
+  }, []);
 
   // Send message to LLM (can be called from form or voice input)
   const sendMessageToLLM = useCallback(
@@ -383,37 +480,116 @@ export default function ChatbotModal({ isOpen, onClose }: ChatbotModalProps) {
 
         const data = await response.json();
 
+        // Check if there's an error in the response
+        if (data.error) {
+          console.error("API returned error:", data.error);
+          const errorMessage: Message = {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            content:
+              data.response ||
+              "I'm having trouble right now. Please try again in a moment.",
+          };
+          setMessages((prev) => [...prev, errorMessage]);
+          return;
+        }
+
+        // Check if response exists
+        if (!data.response) {
+          console.error("No response in data:", data);
+          const errorMessage: Message = {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            content:
+              "I couldn't generate a response for that. Could you please rephrase your question?",
+          };
+          setMessages((prev) => [...prev, errorMessage]);
+          return;
+        }
+
+        // Clean the response text (remove asterisks, markdown, etc.)
+        const cleanedResponse = cleanText(data.response);
+
+        // Ensure we have a valid response
+        if (!cleanedResponse || cleanedResponse.trim().length === 0) {
+          const errorMessage: Message = {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            content:
+              "I couldn't generate a response for that. Could you please ask again?",
+          };
+          setMessages((prev) => [...prev, errorMessage]);
+          return;
+        }
+
         const assistantMessage: Message = {
           id: (Date.now() + 1).toString(),
           role: "assistant",
-          content: data.response,
+          content: cleanedResponse,
         };
         setMessages((prev) => [...prev, assistantMessage]);
 
-        // Speak the assistant's response
-        speakMessage(data.response);
-      } catch (error) {
+        // Speak the assistant's response (already cleaned in speakMessage)
+        speakMessage(cleanedResponse);
+      } catch (error: any) {
         console.error("Error generating response:", error);
         const errorMessage: Message = {
           id: (Date.now() + 1).toString(),
           role: "assistant",
-          content: "Sorry, I encountered an error. Please try again.",
+          content: error.message?.includes("Failed to fetch")
+            ? "I'm having trouble connecting. Please check your internet connection and try again."
+            : "I encountered an error. Please try again in a moment.",
         };
         setMessages((prev) => [...prev, errorMessage]);
 
-        // Speak the error message
-        speakMessage("Sorry, I encountered an error. Please try again.");
+        // Don't speak error messages - they're annoying
       } finally {
         setIsLoading(false);
       }
     },
-    [speakMessage]
+    [speakMessage, cleanText]
   );
+
+  // Load voices when available (voices load asynchronously)
+  useEffect(() => {
+    const loadVoices = () => {
+      // Voices are loaded asynchronously, so we need to wait
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length > 0) {
+          console.log("Voices loaded:", voices.length);
+        }
+      }
+    };
+
+    loadVoices();
+    // Some browsers load voices on demand
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+      return () => {
+        window.speechSynthesis.onvoiceschanged = null;
+      };
+    }
+  }, []);
 
   // Update ref when sendMessageToLLM changes
   useEffect(() => {
     sendMessageRef.current = sendMessageToLLM;
   }, [sendMessageToLLM]);
+
+  // Cleanup recognition on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch (error) {
+          console.warn("Error stopping recognition on cleanup:", error);
+        }
+        recognitionRef.current = null;
+      }
+    };
+  }, []);
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
