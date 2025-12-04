@@ -26,6 +26,7 @@ export default function Home() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGenre, setSelectedGenre] = useState("All Genres");
   const [isAddBookOpen, setIsAddBookOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const supabase = createClient();
 
@@ -33,6 +34,16 @@ export default function Home() {
   useEffect(() => {
     const fetchBooks = async () => {
       try {
+        // Check if Supabase client is properly configured
+        if (
+          !process.env.NEXT_PUBLIC_SUPABASE_URL ||
+          !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+        ) {
+          throw new Error(
+            "Supabase environment variables are not configured. Please check your .env file."
+          );
+        }
+
         const { data, error } = await supabase
           .from("books")
           .select("*")
@@ -41,8 +52,13 @@ export default function Home() {
         if (error) throw error;
         setBooks(data || []);
         setFilteredBooks(data || []);
-      } catch (error) {
+        setError(null);
+      } catch (error: any) {
         console.error("Error fetching books:", error);
+        setError(
+          error.message ||
+            "Failed to fetch books. Please check your Supabase configuration."
+        );
       } finally {
         setLoading(false);
       }
@@ -120,6 +136,15 @@ export default function Home() {
           {loading ? (
             <div className="mt-8 text-center text-muted-foreground">
               Loading books...
+            </div>
+          ) : error ? (
+            <div className="mt-8 rounded-lg border border-red-500 bg-red-500/10 p-4 text-center text-red-500">
+              <p className="font-medium">Error loading books</p>
+              <p className="mt-2 text-sm">{error}</p>
+              <p className="mt-2 text-xs">
+                Make sure you have set up your Supabase environment variables in
+                a .env.local file.
+              </p>
             </div>
           ) : filteredBooks.length === 0 ? (
             <div className="mt-8 text-center text-muted-foreground">

@@ -2,7 +2,19 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## Getting Started
 
-First, run the development server:
+First, copy the environment variables file and fill in your credentials:
+
+```bash
+cp .env.local.example .env.local
+```
+
+Then, fill in the required values in `.env.local`:
+
+- `NEXT_PUBLIC_SUPABASE_URL` - Your Supabase project URL
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY` - Your Supabase anonymous key
+- `GOOGLE_GENERATIVE_AI_API_KEY` - Your Google Gemini API key (for the AI chatbot)
+
+Next, run the development server:
 
 ```bash
 npm run dev
@@ -19,6 +31,10 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+
+## Database Setup
+
+To set up the database, run the SQL script located in `scripts/001_create_books_table.sql` in your Supabase SQL editor.
 
 ## Learn More
 
